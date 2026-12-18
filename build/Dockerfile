@@ -1,13 +1,20 @@
 # =============================================================================
 # CVE-2026-53519 Targeted Security Fix — Nezha Dashboard v2.0.3
 # -----------------------------------------------------------------------------
-# Clones upstream v2.0.3, applies ONLY the path traversal fix, builds Linux
-# amd64. Does NOT upgrade to v2.0.13 — all v2.0.3 behavior is preserved.
+# Clones upstream v2.0.3, applies targeted fixes on top, builds Linux amd64.
+# Does NOT upgrade to v2.0.13 — all v2.0.3 behavior is preserved.
 #
 # Vulnerability: strings.HasPrefix("/dashboard") allows /dashboard.. prefix
 #                confusion → path.Join escapes admin-dist → arbitrary file read
 # Fix:           trailing slash + os.OpenRoot root-anchored file access
 # Reference:     GHSA-5c25-7vpj-9mqh
+#
+# Additional targeted fixes (see patches/):
+#   - gin_writer_wrapper.go: conditional-GET 304 passthrough (cache fix)
+#   - user-frontend-vram.sh / user-frontend-disk.sh: GPU 显存面板 / 磁盘二级菜单
+#     (disk fetch uses cache:"no-store" — full request every time)
+#   - user-frontend-localize.sh + assets/user-dist/vendor/**: 首页
+#     fastly.jsdelivr.net 样式表本地化（flag-icons + font-logos 全量镜像）
 # =============================================================================
 
 ARG GOLANG_IMAGE=golang:1.26-bookworm
@@ -145,6 +152,40 @@ RUN chmod +x /tmp/user-frontend-vram.sh \
          echo "WARNING: user-dist main JS (index*.js) not found, skipping VRAM patch"; \
        fi
 
+# Patch user frontend: server-detail "disk" card becomes an expandable per-disk
+# sub-menu fed by /disk-usage.json (mount w/o /mnt/ prefix, used / total, pct
+# progress bar, >80% rows red; "未上报" + no menu when data missing or stale).
+# Runs AFTER user-frontend-vram.sh and asserts the VRAM patch (__gmU) is present,
+# so the GPU panel stays effective. Missing anchor => build FAILS (no silent
+# skip). See patches/user-frontend-disk.sh.
+COPY patches/user-frontend-disk.sh /tmp/user-frontend-disk.sh
+RUN chmod +x /tmp/user-frontend-disk.sh \
+    && USER_JS="$(ls cmd/dashboard/user-dist/assets/index*.js 2>/dev/null | grep -v '\.css$' | head -1)" \
+    && if [ -n "$USER_JS" ]; then \
+         /tmp/user-frontend-disk.sh "$USER_JS" \
+         && grep -qF '__dkPanel' "$USER_JS" \
+         && grep -qF '__gmU' "$USER_JS" \
+         && grep -qF 'cache:"no-store"' "$USER_JS" \
+         && echo "=== User frontend disk-menu patch applied to $USER_JS ==="; \
+       else \
+         echo "FATAL: user-dist main JS (index*.js) not found — disk-menu patch is mandatory" >&2; \
+         exit 1; \
+       fi
+
+# Localize the homepage's two fastly.jsdelivr.net stylesheets (flag-icons,
+# font-logos): rewrite their <link> hrefs to same-origin /vendor/** paths so
+# page load no longer depends on (or stalls 30s+ on) the external CDN. The
+# mirrored CSS + 540 flag SVGs + 3 font files arrive via the assets/ COPY step
+# above (build/assets/user-dist/vendor/**, byte-identical to the CDN copies).
+# Missing anchor => build FAILS (no silent skip). See user-frontend-localize.sh.
+COPY patches/user-frontend-localize.sh /tmp/user-frontend-localize.sh
+RUN chmod +x /tmp/user-frontend-localize.sh \
+    && /tmp/user-frontend-localize.sh cmd/dashboard/user-dist \
+    && grep -qF '/vendor/flag-icons/flag-icons.min.css' cmd/dashboard/user-dist/index.html \
+    && grep -qF '/vendor/font-logos/font-logos.css' cmd/dashboard/user-dist/index.html \
+    && ! grep -q 'jsdelivr' cmd/dashboard/user-dist/index.html \
+    && echo "=== User frontend CDN stylesheets localized ==="
+
 # Patch admin frontend: add temperature category rule types to the dropdown
 RUN ADMIN_JS=$(ls cmd/dashboard/admin-dist/assets/index-*.js 2>/dev/null | head -1) \
     && if [ -n "$ADMIN_JS" ]; then \
@@ -157,6 +198,21 @@ RUN ADMIN_JS=$(ls cmd/dashboard/admin-dist/assets/index-*.js 2>/dev/null | head 
        else \
          echo "WARNING: admin-dist JS not found, skipping frontend patch"; \
        fi
+
+# Apply the conditional-GET (304) fix — GinCustomWriter.WriteHeader used to
+# rewrite http.ServeContent's protocol statuses (304/206/412, decided after
+# evaluating If-Modified-Since / Range / preconditions) back to the custom
+# status, turning every conditional GET into "200 + empty body" and
+# poisoning browser caches (disk menu showed 未上报 on 2nd+ server pages,
+# expired JS/CSS risked a blank page). The patched copy passes those
+# statuses through untouched; existing 200/404 behavior is unchanged.
+# Placed after the frontend steps so the flaky fetch-frontends layer stays
+# cache-hit; only used by controller.go (fallbackToFrontend), no other caller.
+COPY patches/gin_writer_wrapper.go pkg/utils/gin_writer_wrapper.go
+RUN grep -q 'StatusNotModified' pkg/utils/gin_writer_wrapper.go \
+    && grep -q 'StatusPartialContent' pkg/utils/gin_writer_wrapper.go \
+    && grep -q 'StatusPreconditionFailed' pkg/utils/gin_writer_wrapper.go \
+    && echo "=== GinCustomWriter conditional-status passthrough applied ==="
 
 # Generate Swagger docs. `go install pkg@version` builds the swag CLI as a
 # standalone tool in $GOPATH/bin, so its own deps (github.com/urfave/cli/v2)
