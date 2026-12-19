@@ -8,11 +8,13 @@
 #      - 挂载与 server_id 变化时都 GET 同源 /disk-usage.json
 #        （fetch cache:"no-store"，每次完整请求）；
 #      - 点击展开时在状态行（卡片所在的 flex 容器）之后插入宿主 div 并写入
-#        「磁盘明细」：每块盘一行 = 居中挂载点名（去掉 /mnt/ 前缀；去前缀后命中
-#        下方 pan 对应表的 /volumeN 显示对应 pan 共享名，未命中表内卷号的
-#        /volumeN（如 /volume9、/volumeUSB1）与其它路径原样显示——仅显示别名、
-#        按挂载路径形状匹配、不绑定服务器 ID，mount 数据与采集端不改；名字单元
-#        悬停 title 提示为原始挂载路径，外观不变）
+#        「磁盘明细」：每块盘一行 = 居中挂载点名（去掉 /mnt/ 前缀；挂载点归一化
+#        后恰为 / 的根分区显示为「系统盘」、固定排在明细第一行，名字单元悬停
+#        title 仍提示原始挂载点 /；去前缀后命中下方 pan 对应表的 /volumeN
+#        显示对应 pan 共享名，未命中表内卷号的 /volumeN（如 /volume9、
+#        /volumeUSB1）与其它路径原样显示——仅显示别名、按挂载路径形状匹配、
+#        不绑定服务器 ID，mount 数据与采集端不改；名字单元悬停 title 提示为
+#        原始挂载路径，外观不变）
 #        + 加粗用量条，
 #        条内居中写「可用 xx · 总 xx」（单位 T/G/M/K/B，1024 进制；先四舍五入
 #        到显示精度，达到 1024 就升一级单位、顶层 T 不再升；满 100 不带小数并
@@ -34,14 +36,17 @@
 #     /volume4 → pan7                    /volume5 → pan8
 #     未命中表内卷号的 /volumeN（如 /volume9、/volumeUSB1）与其它挂载路径
 #     原样显示（其它路径规则不变：去 /mnt/ 前缀）。
-#     排序：生成明细前对盘列表做稳定排序——显示名形如 pan<数字>（即命中本表）
-#     的行按名字里的数字升序排在前面，其余行保持上报数据的原顺序；汇总行
-#     （块数、可用/总）不受排序影响。
+#     排序：生成明细前对盘列表做稳定排序，共三组：根分区（挂载点恰为 /，显示
+#     「系统盘」）排最前；显示名形如 pan<数字>（即命中本表）的行按名字里的
+#     数字升序排中间；其余行保持上报数据的原顺序排最后；汇总行（块数、可用/
+#     总）不受排序影响——遍历的就是上报数组，系统盘自动计入块数与可用/总
+#     合计，无需单独处理。
 #     来源：2026-12-19 按各机器网络挂载的容量与已用量和面板上报的卷逐一比对
 #     得出——pan 是 NAS 共享文件夹的名字，与卷号不是一回事、无换算关系，
 #     不能按卷号推导。
 #     NAS 共享名变化时必须更新这张表：同步修改下方 INS 里的 __dkPAN 字面量
-#     与后置校验令牌（python must_have 列表、shell token 循环）。
+#     与后置校验令牌（python must_have 列表、shell token 循环）。系统盘行的
+#     规则（__dkSYS 常量与 __dkSort 根分区判断）同样三处同步。
 #   2. 磁盘卡片 JSX：加 data-dk 标记 + cursor-pointer + onClick 切换
 #      展开/收起（再点一次收起），值旁加 ▸/▾ 指示箭头。
 #
@@ -54,11 +59,14 @@
 #     函数体范围，不在其中立即 FATAL；旁证：体长 <2 MiB、体后第一个非空白
 #     字符不是 . 或 (。
 #   * 前置断言：VRAM 补丁（__gmU）必须已应用。
-#   * 幂等：检测到 __dkPanel 且含 __dkPAN 与 __dkSort（本版补丁的 pan 对应表
-#     与 pan 名排序）则跳过；仅有 __dkPanel 而缺任一（任何旧版磁盘补丁的产物
-#     ——含按卷号显示 panN 的错误版、更早无对应表版与有对应表但无 pan 名
-#     排序版）时以 9 响亮失败，防止对旧补丁产物重跑后静默跳过、误以为已更新。
-#     原子写回。node 可用时做语法校验，校验通过时打印一行带 node 版本的确认。
+#   * 幂等：检测到 __dkPanel 且含 __dkPAN、__dkSort 与 __dkSYS（本版补丁的
+#     pan 对应表、pan 名排序与系统盘行）则跳过；仅有 __dkPanel 而缺任一
+#     （任何旧版磁盘补丁的产物——含按卷号显示 panN 的错误版、更早无对应表
+#     版、有对应表但无 pan 名排序版与有排序但无系统盘行版）时以 9 响亮失败，
+#     防止对旧补丁产物重跑后静默跳过、误以为已更新。原子写回。node 可用时做
+#     语法校验，校验通过时打印一行带 node 版本的确认。叠加层若已含温度补丁
+#     （temperature.sh），从基底重建时须在跑完本脚本之后再跑 temperature.sh，
+#     否则温度面板会被冲掉。
 #
 # 用法： user-frontend-disk.sh <path-to-index.HASH.js>
 #   环境开关 REQUIRE_NODE_CHECK（置为任何非 0 非空值）：要求 PATH 里必须有
@@ -67,8 +75,9 @@
 # 退出码：2 用法/文件不存在；3 缺 python3；4 补丁后 token 校验失败；
 #   5 VRAM 前置补丁（__gmU）缺失；7 node --check 语法校验失败（原文件不动）；
 #   8 REQUIRE_NODE_CHECK 已置位但环境里没有 node；
-#   9 幂等守卫——已有 __dkPanel 而缺 __dkPAN/__dkSort（任何旧版磁盘补丁打过：
-#     含按卷号显示 panN 的错误版、缺 pan 对应表、有对应表但缺 pan 名排序），
+#   9 幂等守卫——已有 __dkPanel 而缺 __dkPAN/__dkSort/__dkSYS（任何旧版磁盘
+#     补丁打过：含按卷号显示 panN 的错误版、缺 pan 对应表、有对应表但缺
+#     pan 名排序、有排序但无系统盘行——含当前线上叠加层），
 #     须在未打补丁的基底上重跑，不能对旧产物叠加。
 # =============================================================================
 set -euo pipefail
@@ -91,11 +100,11 @@ if [ -n "${REQUIRE_NODE_CHECK:-}" ] && [ "${REQUIRE_NODE_CHECK}" != "0" ]; then
 fi
 
 if grep -qF '__dkPanel' "$JS"; then
-    if grep -qF '__dkPAN' "$JS" && grep -qF '__dkSort' "$JS"; then
+    if grep -qF '__dkPAN' "$JS" && grep -qF '__dkSort' "$JS" && grep -qF '__dkSYS' "$JS"; then
         echo "[user-frontend-disk] already patched, skipping: $JS"
         exit 0
     fi
-    echo "ERROR: $JS already has __dkPanel but not __dkPAN+__dkSort — patched by an OLD version of this script (no pan mapping table, or pan table without pan-name ordering; includes the wrong panN-by-volume-number build). Refusing to run on an old-patched file: re-run on the unpatched base bundle (.before-diskpatch), not on an already-patched overlay (exit 9)" >&2
+    echo "ERROR: $JS already has __dkPanel but not __dkPAN+__dkSort+__dkSYS — patched by an OLD version of this script (no pan mapping table, pan table without pan-name ordering, or pan-name ordering without the system-disk/root row; includes the wrong panN-by-volume-number build). Refusing to run on an old-patched file: re-run on the unpatched base bundle (.before-diskpatch), not on an already-patched overlay (exit 9)" >&2
     exit 9
 fi
 
@@ -324,9 +333,10 @@ const[__dkO,__dkS]=@RN@.useState(!1),[__dkD,__dkSD]=@RN@.useState(null),
 __dkFetch=()=>{fetch("/disk-usage.json",{cache:"no-store"}).then(function(__r){return __r.ok?__r.json():null}).then(function(__d){__dkSD(__d)}).catch(function(){})},
 __dkEsc=function(__v){return String(__v).replace(/[&<>"]/g,function(__c){return{"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[__c]})},
 __dkPAN={"6":"pan1","1":"pan4","2":"pan5","3":"pan6","4":"pan7","5":"pan8"},
-__dkName=function(__m){__m=String(__m==null?"":__m);var __v=__m.replace(/^\/mnt\//,"");var __r=/^\/volume(\d+)$/.exec(__v);return __r?(__dkPAN[__r[1]]||__v):__v},
+__dkSYS="系统盘",
+__dkName=function(__m){__m=String(__m==null?"":__m);var __v=__m.replace(/^\/mnt\//,"");if(__v==="/")return __dkSYS;var __r=/^\/volume(\d+)$/.exec(__v);return __r?(__dkPAN[__r[1]]||__v):__v},
 __dkSort=function(__arr){
-var __ord=__arr.map(function(__dd,__di){var __r=/^pan(\d+)$/.exec(__dkName(__dd&&__dd.mount));return __r?[0,__r[1]-0,__di]:[1,0,__di]});
+var __ord=__arr.map(function(__dd,__di){if(__dd&&__dd.mount==="/")return[-1,0,__di];var __r=/^pan(\d+)$/.exec(__dkName(__dd&&__dd.mount));return __r?[0,__r[1]-0,__di]:[1,0,__di]});
 return __arr.map(function(__x,__i){return __i}).sort(function(__x,__y){var __a=__ord[__x],__b=__ord[__y];return __a[0]-__b[0]||__a[1]-__b[1]||__a[2]-__b[2]}).map(function(__k){return __arr[__k]})
 },
 __dkFmt=function(__b){__b=Number(__b);if(!isFinite(__b)||__b<0)__b=0;var __u=[["T",1099511627776],["G",1073741824],["M",1048576],["K",1024],["B",1]],__i,__un,__v;for(__i=0;__i<__u.length;__i++){if(__b>=__u[__i][1]){__un=__u[__i][0];__v=__b/__u[__i][1];if(__v>=100){__v=Math.round(__v);if(__v>=1024&&__i>0){__v=__v/1024;__un=__u[__i-1][0]}}if(__v>=100)return __v.toFixed(0)+__un;return __v.toFixed(1).replace(/\.0$/,"")+__un}}return "0B"},
@@ -409,6 +419,7 @@ JS = JS[:b1] + INS + JS[b1:]
 must_have = ['__dkPanel', '__dkO', '__dkS', '__dkD', '__dkFetch', '__dkFmt', 'data-dk-host', 'innerHTML',
              '/disk-usage.json', 'cache:"no-store"', '未上报', '磁盘明细',
              '__dkPAN', '__dkPAN={"6":"pan1","1":"pan4","2":"pan5","3":"pan6","4":"pan7","5":"pan8"}',
+             '__dkSYS', '__dkSYS="系统盘"', '__dd&&__dd.mount==="/"',
              '__dkSort', '__dkSort(__s.disks)', 'pan(\\d+)$/',
              '#1a9850', '#fee08b', '#fc8d59', '#91cf60', '#e03e3e', 'bg-muted', 'bg-card', 'dk-bar-label',
              'cursor-pointer', 'serverDetail.disk', '__gmU', 'Math.max(0,', 'isConnected']
@@ -419,7 +430,7 @@ if missing:
 sys.stdout.write(JS)
 sys.stderr.write(f"[user-frontend-disk] 2 edits applied, {len(JS)-orig_len:+d} bytes, "
                  f"jsx={J} fmt={F} react={RN} sid={SID} card={C}/{CC} "
-                 f"panmap=6:pan1,1:pan4,2:pan5,3:pan6,4:pan7,5:pan8 sort=pan-first "
+                 f"panmap=6:pan1,1:pan4,2:pan5,3:pan6,4:pan7,5:pan8 sys=root-first sort=sys,pan-first "
                  f"fn_span={body_start}..{body_end}\n")
 PYEOF
 
@@ -439,7 +450,7 @@ chmod --reference="$JS" "$TMP" 2>/dev/null || chmod 644 "$TMP"
 mv -f "$TMP" "$JS"
 trap - EXIT
 
-for tok in '__dkPanel' '/disk-usage.json' 'cache:"no-store"' '__gmU' '未上报' 'data-dk-host' '__dkPAN' '__dkPAN={"6":"pan1","1":"pan4","2":"pan5","3":"pan6","4":"pan7","5":"pan8"}' '__dkSort' '__dkSort(__s.disks)' 'pan(\d+)$/'; do
+for tok in '__dkPanel' '/disk-usage.json' 'cache:"no-store"' '__gmU' '未上报' 'data-dk-host' '__dkPAN' '__dkPAN={"6":"pan1","1":"pan4","2":"pan5","3":"pan6","4":"pan7","5":"pan8"}' '__dkSYS' '__dkSYS="系统盘"' '__dd&&__dd.mount==="/"' '__dkSort' '__dkSort(__s.disks)' 'pan(\d+)$/'; do
     if ! grep -qF "$tok" "$JS"; then
         echo "ERROR: post-patch token check failed for '$tok' in $JS" >&2
         exit 4
