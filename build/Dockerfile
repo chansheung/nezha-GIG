@@ -17,6 +17,11 @@
 #   - user-frontend-temperature.sh: per-device temperature cards in server detail
 #   - user-frontend-localize.sh + assets/user-dist/vendor/**: 首页
 #     fastly.jsdelivr.net 样式表本地化（flag-icons + font-logos 全量镜像）
+#   - rpc-remove-geoip.sh: ReportGeoIP 移除 MaxMind 查询（pkg/geoip 内嵌
+#     5 字节 stub 占位库恒失败，agent 每次上报都打一条 geoip.Lookup 报错）；
+#     连带删除 pkg/geoip 包与 go.mod/go.sum 的 maxminddb-golang 依赖行。
+#     DDNS / IP 变更通知（只用 GeoIP.IP）与 gRPC 协议不受影响，country_code
+#     恒空（与现网返回逐字节一致）
 # =============================================================================
 
 ARG GOLANG_IMAGE=golang:1.26-bookworm
@@ -271,6 +276,51 @@ RUN grep -q 'StatusNotModified' pkg/utils/gin_writer_wrapper.go \
     && grep -q 'StatusPreconditionFailed' pkg/utils/gin_writer_wrapper.go \
     && grep -q 'StatusRequestedRangeNotSatisfiable' pkg/utils/gin_writer_wrapper.go \
     && echo "=== GinCustomWriter conditional-status passthrough applied ==="
+
+# Remove the GeoIP (MaxMind) lookup from ReportGeoIP — layer 0 of the geoip
+# removal blueprint. v2.0.3's pkg/geoip embeds a 5-byte "stub\n" placeholder
+# database, so every agent ReportGeoIP logged
+# "NEZHA>> geoip.Lookup: error opening database: invalid MaxMind DB file"
+# while the lookup result was ALWAYS empty (country_code never populated).
+# This deletes the lookup call + its error log line + the CountryCode
+# assignment + the return's country code + the lookup-only address-selection
+# code (var ip / use6 / netIP) + the geoipx and "net" imports. Kept intact:
+# agent auth, GeoIP.IP parsing (incl. peer-IP fallback), DDNS update,
+# IP-change notification (both only use GeoIP.IP), the server.GeoIP in-memory
+# store, and the RPC contract (country_code stays empty — byte-identical to
+# what agents receive today). Anchored patch, fails loudly on any upstream
+# drift; assertions are hard (exit 1, no WARNING-skip branch).
+# Placed AFTER gin_writer_wrapper and BEFORE swag init — strictly after
+# fetch-frontends so the network-sensitive frontend layers stay cache-hit.
+# See patches/rpc-remove-geoip.sh.
+COPY patches/rpc-remove-geoip.sh /tmp/rpc-remove-geoip.sh
+RUN chmod +x /tmp/rpc-remove-geoip.sh \
+    && /tmp/rpc-remove-geoip.sh nezha service/rpc/nezha.go \
+    && ! grep -q 'geoipx' service/rpc/nezha.go \
+    && ! grep -q 'geoip\.Lookup' service/rpc/nezha.go \
+    && grep -q 'UpdateDDNS' service/rpc/nezha.go \
+    && grep -q 'EnableIPChangeNotification' service/rpc/nezha.go \
+    && grep -q 'ReportGeoIP' service/rpc/nezha.go \
+    && grep -q 'DashboardBootTime' service/rpc/nezha.go \
+    && [ -z "$(gofmt -l service/rpc/nezha.go)" ] \
+    && echo "=== GeoIP lookup removed from ReportGeoIP (DDNS / IP-change notification / RPC contract unchanged) ==="
+
+# Remove the pkg/geoip package + maxminddb-golang dependency — layer 1.
+# Deletes pkg/geoip/{geoip.go, geoip.db(stub)} and the count-asserted
+# go.mod (exactly 1 line) / go.sum (exactly 2 lines) entries for
+# github.com/oschwald/maxminddb-golang. NO go mod tidy / go get /
+# go mod download / go mod vendor: dependency changes are count-asserted,
+# surgically line-deleted only (go build's default -mod=readonly then
+# verifies go.mod/go.sum consistency loudly). Also re-asserts the layer-0
+# negative greps so this step is self-contained. See patches/rpc-remove-geoip.sh.
+RUN /tmp/rpc-remove-geoip.sh pkg \
+    && [ ! -e pkg/geoip ] \
+    && ! grep -q 'maxminddb' go.mod \
+    && ! grep -q 'maxminddb' go.sum \
+    && ! grep -rq 'nezha/pkg/geoip' --include='*.go' . \
+    && ! grep -q 'geoipx' service/rpc/nezha.go \
+    && ! grep -q 'geoip\.Lookup' service/rpc/nezha.go \
+    && echo "=== pkg/geoip package + maxminddb-golang dependency lines removed ==="
 
 # Generate Swagger docs. `go install pkg@version` builds the swag CLI as a
 # standalone tool in $GOPATH/bin, so its own deps (github.com/urfave/cli/v2)
