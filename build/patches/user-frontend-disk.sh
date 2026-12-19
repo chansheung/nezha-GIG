@@ -8,7 +8,12 @@
 #      - 挂载与 server_id 变化时都 GET 同源 /disk-usage.json
 #        （fetch cache:"no-store"，每次完整请求）；
 #      - 点击展开时在状态行（卡片所在的 flex 容器）之后插入宿主 div 并写入
-#        「磁盘明细」：每块盘一行 = 居中挂载点名（去掉 /mnt/ 前缀）+ 加粗用量条，
+#        「磁盘明细」：每块盘一行 = 居中挂载点名（去掉 /mnt/ 前缀；去前缀后命中
+#        下方 pan 对应表的 /volumeN 显示对应 pan 共享名，未命中表内卷号的
+#        /volumeN（如 /volume9、/volumeUSB1）与其它路径原样显示——仅显示别名、
+#        按挂载路径形状匹配、不绑定服务器 ID，mount 数据与采集端不改；名字单元
+#        悬停 title 提示为原始挂载路径，外观不变）
+#        + 加粗用量条，
 #        条内居中写「可用 xx · 总 xx」（单位 T/G/M/K/B，1024 进制；先四舍五入
 #        到显示精度，达到 1024 就升一级单位、顶层 T 不再升；满 100 不带小数并
 #        去掉 .0；负值按 0 处理，可用量钳制为不低于 0）；
@@ -22,6 +27,21 @@
 #        清掉不属于当前 server_id 的旧宿主，宿主已脱离文档（isConnected 为假）
 #        时重建，卸载时移除文档内全部宿主。
 #        无该机数据或 updated_at 超过 ttl_seconds 时只显示「未上报」。
+#
+#   pan 对应表（仅映射显示名，mount 数据与采集端不改）：
+#     /volume6 → pan1（53.75T，最大卷）  /volume1 → pan4
+#     /volume2 → pan5                    /volume3 → pan6
+#     /volume4 → pan7                    /volume5 → pan8
+#     未命中表内卷号的 /volumeN（如 /volume9、/volumeUSB1）与其它挂载路径
+#     原样显示（其它路径规则不变：去 /mnt/ 前缀）。
+#     排序：生成明细前对盘列表做稳定排序——显示名形如 pan<数字>（即命中本表）
+#     的行按名字里的数字升序排在前面，其余行保持上报数据的原顺序；汇总行
+#     （块数、可用/总）不受排序影响。
+#     来源：2026-12-19 按各机器网络挂载的容量与已用量和面板上报的卷逐一比对
+#     得出——pan 是 NAS 共享文件夹的名字，与卷号不是一回事、无换算关系，
+#     不能按卷号推导。
+#     NAS 共享名变化时必须更新这张表：同步修改下方 INS 里的 __dkPAN 字面量
+#     与后置校验令牌（python must_have 列表、shell token 循环）。
 #   2. 磁盘卡片 JSX：加 data-dk 标记 + cursor-pointer + onClick 切换
 #      展开/收起（再点一次收起），值旁加 ▸/▾ 指示箭头。
 #
@@ -34,8 +54,11 @@
 #     函数体范围，不在其中立即 FATAL；旁证：体长 <2 MiB、体后第一个非空白
 #     字符不是 . 或 (。
 #   * 前置断言：VRAM 补丁（__gmU）必须已应用。
-#   * 幂等：检测到 __dkPanel 则跳过。原子写回。node 可用时做语法校验，
-#     校验通过时打印一行带 node 版本的确认。
+#   * 幂等：检测到 __dkPanel 且含 __dkPAN 与 __dkSort（本版补丁的 pan 对应表
+#     与 pan 名排序）则跳过；仅有 __dkPanel 而缺任一（任何旧版磁盘补丁的产物
+#     ——含按卷号显示 panN 的错误版、更早无对应表版与有对应表但无 pan 名
+#     排序版）时以 9 响亮失败，防止对旧补丁产物重跑后静默跳过、误以为已更新。
+#     原子写回。node 可用时做语法校验，校验通过时打印一行带 node 版本的确认。
 #
 # 用法： user-frontend-disk.sh <path-to-index.HASH.js>
 #   环境开关 REQUIRE_NODE_CHECK（置为任何非 0 非空值）：要求 PATH 里必须有
@@ -43,7 +66,10 @@
 #   “[user-frontend-disk] node --check OK (node vX.Y.Z)”。
 # 退出码：2 用法/文件不存在；3 缺 python3；4 补丁后 token 校验失败；
 #   5 VRAM 前置补丁（__gmU）缺失；7 node --check 语法校验失败（原文件不动）；
-#   8 REQUIRE_NODE_CHECK 已置位但环境里没有 node。
+#   8 REQUIRE_NODE_CHECK 已置位但环境里没有 node；
+#   9 幂等守卫——已有 __dkPanel 而缺 __dkPAN/__dkSort（任何旧版磁盘补丁打过：
+#     含按卷号显示 panN 的错误版、缺 pan 对应表、有对应表但缺 pan 名排序），
+#     须在未打补丁的基底上重跑，不能对旧产物叠加。
 # =============================================================================
 set -euo pipefail
 
@@ -65,8 +91,12 @@ if [ -n "${REQUIRE_NODE_CHECK:-}" ] && [ "${REQUIRE_NODE_CHECK}" != "0" ]; then
 fi
 
 if grep -qF '__dkPanel' "$JS"; then
-    echo "[user-frontend-disk] already patched, skipping: $JS"
-    exit 0
+    if grep -qF '__dkPAN' "$JS" && grep -qF '__dkSort' "$JS"; then
+        echo "[user-frontend-disk] already patched, skipping: $JS"
+        exit 0
+    fi
+    echo "ERROR: $JS already has __dkPanel but not __dkPAN+__dkSort — patched by an OLD version of this script (no pan mapping table, or pan table without pan-name ordering; includes the wrong panN-by-volume-number build). Refusing to run on an old-patched file: re-run on the unpatched base bundle (.before-diskpatch), not on an already-patched overlay (exit 9)" >&2
+    exit 9
 fi
 
 if ! grep -qF '__gmU' "$JS"; then
@@ -293,6 +323,12 @@ INS = r'''
 const[__dkO,__dkS]=@RN@.useState(!1),[__dkD,__dkSD]=@RN@.useState(null),
 __dkFetch=()=>{fetch("/disk-usage.json",{cache:"no-store"}).then(function(__r){return __r.ok?__r.json():null}).then(function(__d){__dkSD(__d)}).catch(function(){})},
 __dkEsc=function(__v){return String(__v).replace(/[&<>"]/g,function(__c){return{"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;"}[__c]})},
+__dkPAN={"6":"pan1","1":"pan4","2":"pan5","3":"pan6","4":"pan7","5":"pan8"},
+__dkName=function(__m){__m=String(__m==null?"":__m);var __v=__m.replace(/^\/mnt\//,"");var __r=/^\/volume(\d+)$/.exec(__v);return __r?(__dkPAN[__r[1]]||__v):__v},
+__dkSort=function(__arr){
+var __ord=__arr.map(function(__dd,__di){var __r=/^pan(\d+)$/.exec(__dkName(__dd&&__dd.mount));return __r?[0,__r[1]-0,__di]:[1,0,__di]});
+return __arr.map(function(__x,__i){return __i}).sort(function(__x,__y){var __a=__ord[__x],__b=__ord[__y];return __a[0]-__b[0]||__a[1]-__b[1]||__a[2]-__b[2]}).map(function(__k){return __arr[__k]})
+},
 __dkFmt=function(__b){__b=Number(__b);if(!isFinite(__b)||__b<0)__b=0;var __u=[["T",1099511627776],["G",1073741824],["M",1048576],["K",1024],["B",1]],__i,__un,__v;for(__i=0;__i<__u.length;__i++){if(__b>=__u[__i][1]){__un=__u[__i][0];__v=__b/__u[__i][1];if(__v>=100){__v=Math.round(__v);if(__v>=1024&&__i>0){__v=__v/1024;__un=__u[__i-1][0]}}if(__v>=100)return __v.toFixed(0)+__un;return __v.toFixed(1).replace(/\.0$/,"")+__un}}return "0B"},
 __dkPanel=function(__d){
 var __empty='<div class="mt-2 mb-1 rounded-lg border bg-card text-muted-foreground" style="padding:6px 14px;font-size:12px">未上报</div>';
@@ -302,14 +338,15 @@ if(__s===void 0){var __n=""+Number(@SID@);if(__n!==@SID@)__s=__d.servers[__n];}
 var __ttl=typeof __d.ttl_seconds=="number"?__d.ttl_seconds:900;
 if(!__s||typeof __s.updated_at!="number"||Date.now()/1e3-__s.updated_at>__ttl||!Array.isArray(__s.disks)||!__s.disks.length)return __empty;
 var __tu=0,__uu=0;
-var __rows=__s.disks.map(function(__dd,__di){
+var __rows=__dkSort(__s.disks).map(function(__dd,__di){
 var __tot=Number(__dd&&__dd.total)||0,__usd=Number(__dd&&__dd.used)||0;
 __tu+=__tot;__uu+=__usd;
 var __pct=__tot>0?Math.min(100,__usd/__tot*100):0;
-var __mnt=String(__dd&&__dd.mount||"").replace(/^\/mnt\//,"");
+var __mntRaw=String(__dd&&__dd.mount||"");
+ var __mnt=__dkName(__mntRaw);
 var __bg=__pct>=95?"#e03e3e":__pct>=90?"#fc8d59":__pct>=80?"#fee08b":__pct>=60?"#91cf60":"#1a9850";
 return '<div style="display:flex;align-items:center;gap:14px">'
-+'<div class="font-medium" style="width:120px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+__dkEsc(__mnt||"?")+'</div>'
++'<div class="font-medium" title="'+__dkEsc(__mntRaw)+'" style="width:120px;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+__dkEsc(__mnt||"?")+'</div>'
 +'<div class="bg-muted" style="flex:1;position:relative;height:26px;border-radius:8px;overflow:hidden">'
 +'<div style="position:absolute;left:0;top:0;bottom:0;width:'+__pct.toFixed(1)+'%;background:'+__bg+'"></div>'
 +'<div class="dk-bar-label" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:5px;font-size:12px;font-weight:500;font-variant-numeric:tabular-nums">可用 <b>'+__dkFmt(Math.max(0,__tot-__usd))+'</b><span style="opacity:.7">·</span>总 <b>'+__dkFmt(__tot)+'</b></div>'
@@ -371,6 +408,8 @@ JS = JS[:b1] + INS + JS[b1:]
 
 must_have = ['__dkPanel', '__dkO', '__dkS', '__dkD', '__dkFetch', '__dkFmt', 'data-dk-host', 'innerHTML',
              '/disk-usage.json', 'cache:"no-store"', '未上报', '磁盘明细',
+             '__dkPAN', '__dkPAN={"6":"pan1","1":"pan4","2":"pan5","3":"pan6","4":"pan7","5":"pan8"}',
+             '__dkSort', '__dkSort(__s.disks)', 'pan(\\d+)$/',
              '#1a9850', '#fee08b', '#fc8d59', '#91cf60', '#e03e3e', 'bg-muted', 'bg-card', 'dk-bar-label',
              'cursor-pointer', 'serverDetail.disk', '__gmU', 'Math.max(0,', 'isConnected']
 missing = [t for t in must_have if t not in JS]
@@ -380,6 +419,7 @@ if missing:
 sys.stdout.write(JS)
 sys.stderr.write(f"[user-frontend-disk] 2 edits applied, {len(JS)-orig_len:+d} bytes, "
                  f"jsx={J} fmt={F} react={RN} sid={SID} card={C}/{CC} "
+                 f"panmap=6:pan1,1:pan4,2:pan5,3:pan6,4:pan7,5:pan8 sort=pan-first "
                  f"fn_span={body_start}..{body_end}\n")
 PYEOF
 
@@ -399,7 +439,7 @@ chmod --reference="$JS" "$TMP" 2>/dev/null || chmod 644 "$TMP"
 mv -f "$TMP" "$JS"
 trap - EXIT
 
-for tok in '__dkPanel' '/disk-usage.json' 'cache:"no-store"' '__gmU' '未上报' 'data-dk-host'; do
+for tok in '__dkPanel' '/disk-usage.json' 'cache:"no-store"' '__gmU' '未上报' 'data-dk-host' '__dkPAN' '__dkPAN={"6":"pan1","1":"pan4","2":"pan5","3":"pan6","4":"pan7","5":"pan8"}' '__dkSort' '__dkSort(__s.disks)' 'pan(\d+)$/'; do
     if ! grep -qF "$tok" "$JS"; then
         echo "ERROR: post-patch token check failed for '$tok' in $JS" >&2
         exit 4
