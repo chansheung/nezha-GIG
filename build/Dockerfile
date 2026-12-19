@@ -14,6 +14,7 @@
 #     cache + partial-content fix)
 #   - user-frontend-vram.sh / user-frontend-disk.sh: GPU 显存面板 / 磁盘二级菜单
 #     (disk fetch uses cache:"no-store" — full request every time)
+#   - user-frontend-temperature.sh: per-device temperature cards in server detail
 #   - user-frontend-localize.sh + assets/user-dist/vendor/**: 首页
 #     fastly.jsdelivr.net 样式表本地化（flag-icons + font-logos 全量镜像）
 # =============================================================================
@@ -200,6 +201,30 @@ RUN chmod +x /tmp/user-frontend-disk.sh \
          && echo "=== User frontend disk-menu patch applied to $USER_JS ==="; \
        else \
          echo "FATAL: user-dist main JS (index*.js) not found — disk-menu patch is mandatory" >&2; \
+         exit 1; \
+       fi
+
+# Patch user frontend: replace the server-detail temperature accordion's plain
+# sensor list with a per-device card panel (__tpPanel; sensors grouped into
+# GPU / CPU / disk / other buckets and sorted, tiered color thresholds, wide
+# cards span 2 grid columns, dark mode via .dark .tpnl-*).
+# Runs AFTER user-frontend-disk.sh and asserts the disk patch (__dkPanel) and
+# the VRAM patch (__gmU) are still present, so both stay effective. Missing
+# anchor => build FAILS (no silent skip). See patches/user-frontend-temperature.sh.
+# REQUIRE_NODE_CHECK=1: the patcher REQUIRES node (exit 8 if absent) so its
+# `node --check` syntax validation of the patched bundle actually runs here —
+# the node binary comes from the COPY --from=node-image step above.
+COPY patches/user-frontend-temperature.sh /tmp/user-frontend-temperature.sh
+RUN chmod +x /tmp/user-frontend-temperature.sh \
+    && USER_JS="$(ls cmd/dashboard/user-dist/assets/index*.js 2>/dev/null | grep -v '\.css$' | head -1)" \
+    && if [ -n "$USER_JS" ]; then \
+         REQUIRE_NODE_CHECK=1 /tmp/user-frontend-temperature.sh "$USER_JS" \
+         && grep -qF '__tpPanel' "$USER_JS" \
+         && grep -qF '__dkPanel' "$USER_JS" \
+         && grep -qF '__gmU' "$USER_JS" \
+         && echo "=== User frontend temperature panel patch applied to $USER_JS ==="; \
+       else \
+         echo "FATAL: user-dist main JS (index*.js) not found — temperature panel patch is mandatory" >&2; \
          exit 1; \
        fi
 
