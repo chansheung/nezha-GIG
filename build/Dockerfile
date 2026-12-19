@@ -10,7 +10,8 @@
 # Reference:     GHSA-5c25-7vpj-9mqh
 #
 # Additional targeted fixes (see patches/):
-#   - gin_writer_wrapper.go: conditional-GET 304 passthrough (cache fix)
+#   - gin_writer_wrapper.go: conditional-GET/Range passthrough (304/206/412/416,
+#     cache + partial-content fix)
 #   - user-frontend-vram.sh / user-frontend-disk.sh: GPU 显存面板 / 磁盘二级菜单
 #     (disk fetch uses cache:"no-store" — full request every time)
 #   - user-frontend-localize.sh + assets/user-dist/vendor/**: 首页
@@ -18,10 +19,23 @@
 # =============================================================================
 
 ARG GOLANG_IMAGE=golang:1.26-bookworm
+# node 二进制来源镜像 —— 构建期把 /usr/local/bin/node 复制进 builder，供前端
+# 补丁脚本对产物做 node --check 语法校验（golang 基础镜像不带 node，此前校验
+# 分支从未真正执行）。选 bookworm 变体与 golang:1.26-bookworm 同为 Debian 12，
+# glibc 一致。本机无法直连 registry-1.docker.io —— 需先从镜像站拉取并 tag 成
+# node:24-bookworm-slim；BuildKit 不展开 COPY --from 里的变量，故用独立的
+# FROM ${NODE_IMAGE} AS node-image 阶段承载（FROM 可直接命中本地已 tag 镜像）。
+ARG NODE_IMAGE=node:24-bookworm-slim
 # proxy.golang.org 在本机不可达 —— 默认走国内镜像站，可通过 --build-arg 覆盖
 ARG GOPROXY=https://goproxy.cn,direct
 # github.com 在本机间歇性不可达 —— 默认经 ghproxy.net 代理访问 (留空=直连)
 ARG GITHUB_PROXY=https://ghproxy.net
+
+# node 二进制提供阶段 —— 仅作为 COPY --from 的来源。BuildKit（本机 docker
+# driver 默认启用）不展开 COPY --from 里的 ${NODE_IMAGE} 变量（会当字面 stage
+# 名解析失败），走 FROM 阶段则两种构建器都兼容；镜像已在本地 tag 时 FROM
+# 直接命中本地层，无需联网。
+FROM ${NODE_IMAGE} AS node-image
 
 FROM ${GOLANG_IMAGE} AS builder
 
@@ -138,6 +152,16 @@ RUN cp -rn /tmp/nezha-assets/admin-dist/. cmd/dashboard/admin-dist/ \
     && echo "=== admin-dist assets ===" && ls -la cmd/dashboard/admin-dist/*.svg cmd/dashboard/admin-dist/*.webp 2>/dev/null \
     && echo "=== user-dist assets ===" && ls -la cmd/dashboard/user-dist/*.webp cmd/dashboard/user-dist/*.png cmd/dashboard/user-dist/*.ico cmd/dashboard/user-dist/*.json 2>/dev/null
 
+# Bring the node binary into the builder (from the node-image stage above, i.e.
+# the official node:24-bookworm-slim — same Debian 12 "bookworm" base as
+# golang:1.26-bookworm, so glibc matches). The frontend patchers use it for
+# `node --check` syntax validation of the patched bundle; before this the
+# builder had no node at all, so those checks never actually ran.
+# RUN node --version fails the build loudly on any binary/glibc mismatch
+# (fail-fast, no silent skip).
+COPY --from=node-image /usr/local/bin/node /usr/local/bin/node
+RUN node --version
+
 # Patch user frontend: add GPU VRAM panel + filter _mem entries from the temperature list.
 # Runs AFTER user-dist is fully assembled (frontends fetched + public assets ensured).
 # python3 (installed above) is required by the patcher. See patches/user-frontend-vram.sh.
@@ -153,16 +177,23 @@ RUN chmod +x /tmp/user-frontend-vram.sh \
        fi
 
 # Patch user frontend: server-detail "disk" card becomes an expandable per-disk
-# sub-menu fed by /disk-usage.json (mount w/o /mnt/ prefix, used / total, pct
-# progress bar, >80% rows red; "未上报" + no menu when data missing or stale).
+# sub-menu fed by /disk-usage.json (mount w/o /mnt/ prefix, used / total,
+# centered big usage bar with the text inside; fill colored in 5 tiers by used
+# pct — <60 #1a9850 / 60 #91cf60 / 80 #fee08b / 90 #fc8d59 / 95 #e03e3e,
+# same thresholds as the Zabbix/Prometheus/Netdata default alert lines;
+# "未上报" + no menu when data missing or stale).
 # Runs AFTER user-frontend-vram.sh and asserts the VRAM patch (__gmU) is present,
 # so the GPU panel stays effective. Missing anchor => build FAILS (no silent
 # skip). See patches/user-frontend-disk.sh.
+# REQUIRE_NODE_CHECK=1: the patcher REQUIRES node (exit 8 if absent) so its
+# `node --check` syntax validation of the patched bundle actually runs here —
+# the node binary comes from the COPY --from=${NODE_IMAGE} step above; before
+# that step existed this check silently never executed.
 COPY patches/user-frontend-disk.sh /tmp/user-frontend-disk.sh
 RUN chmod +x /tmp/user-frontend-disk.sh \
     && USER_JS="$(ls cmd/dashboard/user-dist/assets/index*.js 2>/dev/null | grep -v '\.css$' | head -1)" \
     && if [ -n "$USER_JS" ]; then \
-         /tmp/user-frontend-disk.sh "$USER_JS" \
+         REQUIRE_NODE_CHECK=1 /tmp/user-frontend-disk.sh "$USER_JS" \
          && grep -qF '__dkPanel' "$USER_JS" \
          && grep -qF '__gmU' "$USER_JS" \
          && grep -qF 'cache:"no-store"' "$USER_JS" \
@@ -199,8 +230,9 @@ RUN ADMIN_JS=$(ls cmd/dashboard/admin-dist/assets/index-*.js 2>/dev/null | head 
          echo "WARNING: admin-dist JS not found, skipping frontend patch"; \
        fi
 
-# Apply the conditional-GET (304) fix — GinCustomWriter.WriteHeader used to
-# rewrite http.ServeContent's protocol statuses (304/206/412, decided after
+# Apply the conditional-GET / Range fix — GinCustomWriter.WriteHeader used to
+# rewrite http.ServeContent's protocol statuses (304 Not Modified, 206 Partial
+# Content, 412 Precondition Failed, 416 Range Not Satisfiable — decided after
 # evaluating If-Modified-Since / Range / preconditions) back to the custom
 # status, turning every conditional GET into "200 + empty body" and
 # poisoning browser caches (disk menu showed 未上报 on 2nd+ server pages,
@@ -212,6 +244,7 @@ COPY patches/gin_writer_wrapper.go pkg/utils/gin_writer_wrapper.go
 RUN grep -q 'StatusNotModified' pkg/utils/gin_writer_wrapper.go \
     && grep -q 'StatusPartialContent' pkg/utils/gin_writer_wrapper.go \
     && grep -q 'StatusPreconditionFailed' pkg/utils/gin_writer_wrapper.go \
+    && grep -q 'StatusRequestedRangeNotSatisfiable' pkg/utils/gin_writer_wrapper.go \
     && echo "=== GinCustomWriter conditional-status passthrough applied ==="
 
 # Generate Swagger docs. `go install pkg@version` builds the swag CLI as a

@@ -8,9 +8,12 @@
 # 步骤进入 user-dist（内容镜像自 CDN 当前版本，逐字节一致）。
 #   * 锚点：两条完整 <link ... /> 行（URL 精确到版本号），各自必须恰好出现
 #     1 次 —— 失配立即 FAIL，上游 index.html 变化在构建期暴露，绝不静默跳过。
-#   * 幂等：已本地化（无 jsdelivr 引用且两条本地 <link> 齐全）则跳过。
-#   * 改写后断言：index.html 不再含 "jsdelivr"；本地 <link> 齐全；vendor
-#     CSS/字体/SVG 目录就位、数量齐全。
+#   * 幂等：已本地化（无 jsdelivr 引用且两条本地 <link> 齐全）则跳过改写，
+#     但 vendor 资产完整性校验照样执行（两条路径共用同一套断言）。
+#   * vendor 资产断言（改写路径与幂等跳过路径都执行）：5 个 CSS/字体文件
+#     存在且非空；flags/4x3 与 flags/1x1 各 270 个 SVG。目录缺失按 0 计数
+#     并点名缺失项，给出明确的 incomplete 报错（exit 6），绝不透传 ls 的
+#     裸退出码。
 #
 # 用法： user-frontend-localize.sh <user-dist-dir>
 # =============================================================================
@@ -32,11 +35,47 @@ if ! command -v python3 >/dev/null 2>&1; then
     exit 3
 fi
 
-# --- 已本地化则跳过（幂等，便于 Docker layer cache / 重复运行） ---
+# --- vendor 资产完整性校验（改写路径与幂等跳过路径共用） ---
+# 样式表/字体 5 文件存在且非空（exit 5，指名文件）；flags 两套国旗 SVG 各
+# 270 个（exit 6）。目录缺失按 0 计数并点名缺失子目录 —— 不透传 ls 的裸
+# 退出码：set -euo pipefail 下「ls 缺失目录 | wc -l」会因 pipefail 让脚本
+# 以 ls 的 rc=2 静默死掉，什么都不说。
+verify_vendor_assets() {
+    for f in flag-icons/flag-icons.min.css font-logos/font-logos.css \
+             font-logos/font-logos.woff font-logos/font-logos.woff2 font-logos/font-logos.ttf; do
+        if [ ! -s "$DIST/vendor/$f" ]; then
+            echo "ERROR: vendor asset missing or empty: $DIST/vendor/$f" >&2
+            exit 5
+        fi
+    done
+    N43=0; N11=0; MISS=""
+    if [ -d "$DIST/vendor/flags/4x3" ]; then
+        N43=$(ls "$DIST/vendor/flags/4x3" | wc -l)
+    else
+        MISS="4x3"
+    fi
+    if [ -d "$DIST/vendor/flags/1x1" ]; then
+        N11=$(ls "$DIST/vendor/flags/1x1" | wc -l)
+    else
+        MISS="${MISS:+${MISS}, }1x1"
+    fi
+    if [ "$N43" -ne 270 ] || [ "$N11" -ne 270 ]; then
+        DETAIL=""
+        if [ -n "$MISS" ]; then DETAIL="; missing subdirectory: $MISS"; fi
+        echo "ERROR: vendor flags incomplete: 4x3=$N43 1x1=$N11 (expected 270/270)$DETAIL" >&2
+        exit 6
+    fi
+}
+
+# --- 已本地化则跳过改写（幂等，便于 Docker layer cache / 重复运行） ---
+# 注意：跳过只免改写，vendor 资产完整性仍要校验 —— assets COPY 层内容
+# 变化（vendor 镜像不齐）在这条路径上也必须在构建期暴露，而不是静默放行。
 if ! grep -q 'jsdelivr' "$HTML" \
    && grep -qF '/vendor/flag-icons/flag-icons.min.css' "$HTML" \
    && grep -qF '/vendor/font-logos/font-logos.css' "$HTML"; then
-    echo "[user-frontend-localize] already localized, skipping: $HTML"
+    echo "[user-frontend-localize] already localized, skipping rewrite: $HTML"
+    verify_vendor_assets
+    echo "[user-frontend-localize] vendor check OK — 5 css/font assets non-empty, flags 4x3=$N43 1x1=$N11"
     exit 0
 fi
 
@@ -82,18 +121,6 @@ if grep -q 'jsdelivr' "$HTML"; then
     echo "ERROR: jsdelivr still referenced in $HTML" >&2
     exit 4
 fi
-for f in flag-icons/flag-icons.min.css font-logos/font-logos.css \
-         font-logos/font-logos.woff font-logos/font-logos.woff2 font-logos/font-logos.ttf; do
-    if [ ! -s "$DIST/vendor/$f" ]; then
-        echo "ERROR: vendor asset missing or empty: $DIST/vendor/$f" >&2
-        exit 5
-    fi
-done
-N43=$(ls "$DIST/vendor/flags/4x3" 2>/dev/null | wc -l)
-N11=$(ls "$DIST/vendor/flags/1x1" 2>/dev/null | wc -l)
-if [ "$N43" -ne 270 ] || [ "$N11" -ne 270 ]; then
-    echo "ERROR: vendor flags incomplete: 4x3=$N43 1x1=$N11 (expected 270/270)" >&2
-    exit 6
-fi
+verify_vendor_assets
 
 echo "[user-frontend-localize] OK — index.html now serves /vendor stylesheets locally; flags 4x3=$N43 1x1=$N11"
