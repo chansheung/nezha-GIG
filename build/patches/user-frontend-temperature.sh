@@ -19,11 +19,15 @@
 #        coretemp_/k10temp/k8temp/zenpower/acpitz/it8613 前缀取首段；system_
 #        前缀 → system；<设备>(_sensor_N|_zcomposite|_composite) 取设备前缀；
 #        其余整名。
-#      - 分类/分档（与 build/patches/rule.go 的 maxTempByCategory 同一套约定）：
+#      - 分类/分档（用户选定方案，仅前端展示口径；不再与 build/patches/rule.go
+#        的 maxTempByCategory 分类对齐——后端 temperature_disk_max 告警仍按旧
+#        disk 口径 _sensor_/composite/nvme*/disk_* 过滤）：
 #        cpu = cpu*/coretemp*/k10temp*/k8temp*/zenpower*（60/70/80 档）；
-#        gpu = gpu*（60/70/80）；disk = 名字含 _sensor_/composite 或 nvme*/
-#        disk_* 前缀（45/55/65）；其余「其它」（50/60/70）。组的类别按组名+
-#        成员名探测（成员带 _sensor_/composite 时组算 disk，如 m2_*/system_*）。
+#        gpu = gpu*（70/80/85）；nvme 盘 = 名字含 _sensor_/composite 或 nvme*/
+#        m2_*/ssd* 前缀（60/70/80；system_sensor_*/system_zcomposite 这类系统
+#        盘按成员名归入）；机械盘 = drivetemp*/disk_* 前缀或形如 sda/sdb 的
+#        裸盘符（40/50/60）；其余「其它」（50/60/70）。组的类别按组名+成员
+#        名探测（成员带 _sensor_/composite 时组算 nvme 盘，如 m2_*/system_*）。
 #      - 卡片顺序桶：GPU → CPU → nvme 盘 → 其它盘 → 其它；桶内按名字自然
 #        排序（数字段按数值比）；组内与设备同名的传感器排最前，其余自然排序
 #        （稳定排序，同名保持上报顺序）。
@@ -44,13 +48,18 @@
 #        而 auto-fill 只有一列，隐式列宽 0，卡片仍近满宽而非半宽+空洞）；
 #        @media (max-width:359px) 同规则保留作旧浏览器兜底。
 #      - 头行：最高 <温度> °C · <全局最热设备>（数字按档位着色）+ 4 项图例
-#        （正常/偏高/过高/严重）。条形=温度÷100°C 截到 100；条与图例恒用亮色
-#        板 #16a34a/#d97706/#ea580c/#dc2626；文字色浅色 #15803d/#b45309/
-#        #c2410c/#dc2626、深色经 .dark .tpnl-cN 换亮色板（html 挂 light/dark）。
+#        （正常/偏高/过高/严重）。条形=温度÷100°C 截到 100；条与图例圆点恒用
+#        亮色板 #16a34a/#d97706/#ea580c/#dc2626；分档数字文字色浅色 #15803d/
+#        #b45309/#c2410c/#dc2626、深色经 .dark .tpnl-cN 换亮色板（html 挂
+#        light/dark）。传感器标签/卡片名/图例/行数值文字一律正文色
+#        hsl(var(--foreground))（深浅自适应，同 .tpnl-cN 一样写在注入 CSS
+#        规则里，但走主题变量不写死色值）；标签 11.5px、卡片名 12px/500、
+#        行数值 12px/500、图例 11px；标题行 .tpnl-sub 仍 muted 不动。
 #      - 样式：Tailwind 类只用已部署 CSS 里 grep 得到的（bg-card/bg-muted/
 #        border/rounded-lg/w-full/text-muted-foreground/text-foreground）；
-#        等宽字体、网格、色值、.tpnl-card 边框色 hsl(var(--border))、
-#        .tpnl-item>h3 收窄等全部注入 <style>；不引入任何外部资源。
+#        传感器标签/卡片名用页面默认字体（去掉等宽字体栈，与行数值同字体）；
+#        网格、色值、.tpnl-card 边框色 hsl(var(--border))、.tpnl-item>h3
+#        收窄等全部注入 <style>；不引入任何外部资源。
 #   2. 手风琴 JSX 替换：替换范围连外层 ml-1.5 section 的开标签一起接管——
 #      该 section 追加 tpnl-sec 类（.tpnl-sec{width:100%;flex-basis:100%;
 #      min-width:0} 直接撑满父级行，不依赖 :has()，无 :has 支持的浏览器根
@@ -361,14 +370,16 @@ __tpCat=function(__g,__mem){
 var __n=__g.toLowerCase(),__i,__mn;
 if(__n.indexOf("cpu")===0||__n.indexOf("coretemp")===0||__n.indexOf("k10temp")===0||__n.indexOf("k8temp")===0||__n.indexOf("zenpower")===0)return "cpu";
 if(__n.indexOf("gpu")===0)return "gpu";
-if(__n.indexOf("nvme")===0||__n.indexOf("disk_")===0)return "disk";
-if(__n.indexOf("_sensor_")>=0||__n.indexOf("composite")>=0)return "disk";
+if(__n.indexOf("nvme")===0||__n.indexOf("m2_")===0||__n.indexOf("ssd")===0)return "nvme";
+if(__n.indexOf("drivetemp")===0||__n.indexOf("disk_")===0)return "hdd";
+if(/^sd[a-z]+$/.test(__n))return "hdd";
+if(__n.indexOf("_sensor_")>=0||__n.indexOf("composite")>=0)return "nvme";
 for(__i=0;__i<__mem.length;__i++){
 __mn=String(__mem[__i]&&__mem[__i][0]||"").toLowerCase();
-if(__mn.indexOf("_sensor_")>=0||__mn.indexOf("composite")>=0)return "disk"}
+if(__mn.indexOf("_sensor_")>=0||__mn.indexOf("composite")>=0)return "nvme"}
 return "other"},
 __tpTier=function(__t,__cat){
-var __th=__cat==="disk"?[45,55,65]:__cat==="other"?[50,60,70]:[60,70,80];
+var __th=__cat==="nvme"?[60,70,80]:__cat==="hdd"?[40,50,60]:__cat==="gpu"?[70,80,85]:__cat==="other"?[50,60,70]:[60,70,80];
 return __t<__th[0]?0:__t<__th[1]?1:__t<__th[2]?2:3},
 __tpLabel=function(__g,__n){
 var __gl=__g.toLowerCase(),__nl=__n.toLowerCase(),__m;
@@ -382,21 +393,21 @@ __tpCSS='.tpnl-root{display:block;width:100%;padding:2px 0 0;font-size:12px;line
 +'.tpnl-sec{width:100%;flex-basis:100%;min-width:0}'
 +'.tpnl-head{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 10px;margin:0 0 6px}'
 +'.tpnl-sub{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
-+'.tpnl-legend{display:flex;gap:10px;margin-left:auto;flex-wrap:wrap;font-size:11px}'
++'.tpnl-legend{display:flex;gap:10px;margin-left:auto;flex-wrap:wrap;color:hsl(var(--foreground));font-size:11px}'
 +'.tpnl-legend i{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:4px;vertical-align:-1px;font-style:normal}'
 +'.tpnl-cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:8px;container-type:inline-size;grid-auto-columns:0px}'
 +'.tpnl-card{border-color:hsl(var(--border));padding:7px 10px 8px}'
 +'.tpnl-wide{grid-column:span 2}'
 +'.tpnl-th{display:flex;align-items:baseline;gap:6px;margin-bottom:5px}'
-+'.tpnl-tnm{flex:0 1 auto;min-width:0;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
++'.tpnl-tnm{flex:0 1 auto;min-width:0;color:hsl(var(--foreground));font-size:12px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
 +'.tpnl-tmx{margin-left:auto;flex:none;font-size:20px;font-weight:600;line-height:22px;font-variant-numeric:tabular-nums}'
 +'.tpnl-tmx small{font-size:10px;font-weight:400;margin-left:1px}'
 +'.tpnl-trow{display:flex;align-items:center;gap:7px;height:16px}'
-+'.tpnl-tlb{flex:none;width:70px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
++'.tpnl-tlb{flex:none;width:70px;color:hsl(var(--foreground));font-size:11.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}'
 +'.tpnl-cols .tpnl-tlb{width:44px}'
 +'.tpnl-ttr{flex:1;min-width:0;height:6px;border-radius:3px;overflow:hidden}'
 +'.tpnl-tfl{display:block;height:100%;border-radius:3px}'
-+'.tpnl-tvl{flex:none;width:24px;text-align:right;font-size:11px;font-variant-numeric:tabular-nums}'
++'.tpnl-tvl{flex:none;width:24px;text-align:right;color:hsl(var(--foreground));font-size:12px;font-weight:500;font-variant-numeric:tabular-nums}'
 +'.tpnl-cols{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);column-gap:14px}'
 +'.tpnl-c0{color:#15803d}.tpnl-c1{color:#b45309}.tpnl-c2{color:#c2410c}.tpnl-c3{color:#dc2626}'
 +'.dark .tpnl-c0{color:#16a34a}.dark .tpnl-c1{color:#d97706}.dark .tpnl-c2{color:#ea580c}.dark .tpnl-c3{color:#dc2626}'
@@ -441,7 +452,7 @@ __rows.push([__n,__lab,__t])}
 __cards.push({g:__g,cat:__cat,mx:__mx,rows:__rows})}
 for(__i=0;__i<__cards.length;__i++){
 var __cd=__cards[__i];
-__cd.bk=__cd.cat==="gpu"?0:__cd.cat==="cpu"?1:__cd.cat==="disk"?(__cd.g.toLowerCase().indexOf("nvme")===0?2:3):4}
+__cd.bk=__cd.cat==="gpu"?0:__cd.cat==="cpu"?1:__cd.cat==="nvme"?2:__cd.cat==="hdd"?3:4}
 __cards.sort(function(__p,__q){
 if(__p.bk!==__q.bk)return __p.bk-__q.bk;
 return __tpCmp(__p.g,__q.g)});
@@ -493,6 +504,7 @@ must_have = ['__tpPanel', '__tpEsc', '__tpRes', '__tpCmp', '__tpGroup', '__tpCat
              '#16a34a', '#d97706', '#ea580c', '#dc2626', '#15803d', '#b45309', '#c2410c',
              'bg-card', 'bg-muted', 'border rounded-lg', 'text-muted-foreground',
              'text-foreground', 'w-full', 'dangerouslySetInnerHTML', 'hsl(var(--border))',
+             'hsl(var(--foreground))',
              'serverDetail.temperature', '_mem', '__dkPanel', '__gmU',
              '最高', '正常', '偏高', '过高', '严重']
 missing = [t for t in must_have if t not in JS]
