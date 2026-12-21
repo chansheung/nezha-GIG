@@ -49,8 +49,11 @@
 #        @media (max-width:359px) 同规则保留作旧浏览器兜底。
 #      - 头行：最高 <温度> °C · <全局最热设备>（数字按档位着色）+ 4 项图例
 #        （正常/偏高/过高/严重）。条形=温度÷100°C 截到 100；条与图例圆点恒用
-#        亮色板 #16a34a/#d97706/#ea580c/#dc2626；分档数字文字色浅色 #15803d/
-#        #b45309/#c2410c/#dc2626、深色经 .dark .tpnl-cN 换亮色板（html 挂
+#        亮色板 #16a34a/#facc15/#f97316/#b91c1c（绿/黄/橙/红，OKLCH 色相
+#        149°/92°/48°/27°，相邻暖色档相差 44°/20°；旧板 amber-600/orange-600/
+#        red-600 三档色相挤在 58°~27° 内、相邻仅差 17°/14°，肉眼分不开）；
+#        分档数字文字色浅色 #15803d/#9a7b00/#b45309/#b91c1c（对白底
+#        5.0/4.0/5.0/6.5:1）、深色经 .dark .tpnl-cN 换亮色板（html 挂
 #        light/dark）。传感器标签/卡片名/图例/行数值文字一律正文色
 #        hsl(var(--foreground))（深浅自适应，同 .tpnl-cN 一样写在注入 CSS
 #        规则里，但走主题变量不写死色值）；标签 11.5px、卡片名 12px/500、
@@ -409,8 +412,8 @@ __tpCSS='.tpnl-root{display:block;width:100%;padding:2px 0 0;font-size:12px;line
 +'.tpnl-tfl{display:block;height:100%;border-radius:3px}'
 +'.tpnl-tvl{flex:none;width:24px;text-align:right;color:hsl(var(--foreground));font-size:12px;font-weight:500;font-variant-numeric:tabular-nums}'
 +'.tpnl-cols{display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);column-gap:14px}'
-+'.tpnl-c0{color:#15803d}.tpnl-c1{color:#b45309}.tpnl-c2{color:#c2410c}.tpnl-c3{color:#dc2626}'
-+'.dark .tpnl-c0{color:#16a34a}.dark .tpnl-c1{color:#d97706}.dark .tpnl-c2{color:#ea580c}.dark .tpnl-c3{color:#dc2626}'
++'.tpnl-c0{color:#15803d}.tpnl-c1{color:#9a7b00}.tpnl-c2{color:#b45309}.tpnl-c3{color:#b91c1c}'
++'.dark .tpnl-c0{color:#16a34a}.dark .tpnl-c1{color:#facc15}.dark .tpnl-c2{color:#f97316}.dark .tpnl-c3{color:#b91c1c}'
 +'@media (max-width:359px){.tpnl-wide{grid-column:auto}}'
 +'@container (max-width:327px){.tpnl-wide{grid-column:auto}}'
 +'@media (max-width:480px){.tpnl-cols{grid-auto-flow:row!important;grid-template-rows:auto!important;grid-template-columns:repeat(2,minmax(0,1fr))!important;grid-auto-columns:auto!important}}',
@@ -458,7 +461,7 @@ if(__p.bk!==__q.bk)return __p.bk-__q.bk;
 return __tpCmp(__p.g,__q.g)});
 var __top=__cards[0];
 for(__i=1;__i<__cards.length;__i++)if(__cards[__i].mx>__top.mx)__top=__cards[__i];
-var __COL=["#16a34a","#d97706","#ea580c","#dc2626"];
+var __COL=["#16a34a","#facc15","#f97316","#b91c1c"];
 var __LBL=["正常","偏高","过高","严重"];
 var __lg="";
 for(__i=0;__i<4;__i++)__lg+='<span><i style="background:'+__COL[__i]+'"></i>'+__LBL[__i]+'</span>';
@@ -501,7 +504,7 @@ must_have = ['__tpPanel', '__tpEsc', '__tpRes', '__tpCmp', '__tpGroup', '__tpCat
              'container-type:inline-size', '@container (max-width:327px)',
              'grid-auto-columns:0px',
              '.dark .tpnl-c0', '.dark .tpnl-c3',
-             '#16a34a', '#d97706', '#ea580c', '#dc2626', '#15803d', '#b45309', '#c2410c',
+             '#16a34a', '#facc15', '#f97316', '#b91c1c', '#15803d', '#9a7b00', '#b45309',
              'bg-card', 'bg-muted', 'border rounded-lg', 'text-muted-foreground',
              'text-foreground', 'w-full', 'dangerouslySetInnerHTML', 'hsl(var(--border))',
              'hsl(var(--foreground))',
