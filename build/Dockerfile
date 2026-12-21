@@ -22,6 +22,11 @@
 #     连带删除 pkg/geoip 包与 go.mod/go.sum 的 maxminddb-golang 依赖行。
 #     DDNS / IP 变更通知（只用 GeoIP.IP）与 gRPC 协议不受影响，country_code
 #     恒空（与现网返回逐字节一致）
+#   - 多卡机器历史视图各卡曲线相同（metric=gpu 只存最高卡一条序列）：
+#     user-frontend-gpu-history.sh 让显卡图表的历史模式（1d/7d/30d）按卡请求
+#     metric=gpu_<N>；rpc-gpu-per-card.sh + patches/{writer,query,server}.go 新增
+#     per-card 序列 nezha_server_gpu_card{server_id,gpu_index} 与接口 gpu_<N>
+#     （旧 metric=gpu 最高卡语义不变，单卡机器的 gpu_0 过渡回旧序列）
 # =============================================================================
 
 ARG GOLANG_IMAGE=golang:1.26-bookworm
@@ -233,6 +238,35 @@ RUN chmod +x /tmp/user-frontend-temperature.sh \
          exit 1; \
        fi
 
+# Patch user frontend: GPU chart history mode queries per-card metrics.
+# The per-GPU chart component x0({id,index,gpuStat,...,period}) already reads
+# gpu[index] in realtime mode, but the 1d/7d/30d history mode called
+# Oa(n,"gpu",m,p) → /api/v1/server/{id}/metrics?metric=gpu for EVERY card, so on
+# a multi-GPU server all cards drew the same (highest-card) curve. The patcher
+# rewrites exactly that one call to Oa(n,"gpu_"+e,m,p) → metric=gpu_<N>; the API
+# side (controller/server.go + pkg/tsdb/{writer,query}.go below) answers gpu_<N>
+# from the per-card series nezha_server_gpu_card{gpu_index=N} (gpu_0 on a
+# single-GPU server still reads the legacy nezha_server_gpu series).
+# Runs AFTER user-frontend-temperature.sh and asserts __tpPanel / __dkPanel /
+# __gmU are still present. Missing anchor => build FAILS (no silent skip).
+# REQUIRE_NODE_CHECK=1: node --check of the patched bundle must actually run.
+# See patches/user-frontend-gpu-history.sh.
+COPY patches/user-frontend-gpu-history.sh /tmp/user-frontend-gpu-history.sh
+RUN chmod +x /tmp/user-frontend-gpu-history.sh \
+    && USER_JS="$(ls cmd/dashboard/user-dist/assets/index*.js 2>/dev/null | grep -v '\.css$' | head -1)" \
+    && if [ -n "$USER_JS" ]; then \
+         REQUIRE_NODE_CHECK=1 /tmp/user-frontend-gpu-history.sh "$USER_JS" \
+         && grep -qF 'Oa(n,"gpu_"+e,m,p)' "$USER_JS" \
+         && ! grep -qF 'Oa(n,"gpu",m,p)' "$USER_JS" \
+         && grep -qF '__tpPanel' "$USER_JS" \
+         && grep -qF '__dkPanel' "$USER_JS" \
+         && grep -qF '__gmU' "$USER_JS" \
+         && echo "=== User frontend GPU history per-card patch applied to $USER_JS ==="; \
+       else \
+         echo "FATAL: user-dist main JS (index*.js) not found — GPU history per-card patch is mandatory" >&2; \
+         exit 1; \
+       fi
+
 # Localize the homepage's two fastly.jsdelivr.net stylesheets (flag-icons,
 # font-logos): rewrite their <link> hrefs to same-origin /vendor/** paths so
 # page load no longer depends on (or stalls 30s+ on) the external CDN. The
@@ -321,6 +355,60 @@ RUN /tmp/rpc-remove-geoip.sh pkg \
     && ! grep -q 'geoipx' service/rpc/nezha.go \
     && ! grep -q 'geoip\.Lookup' service/rpc/nezha.go \
     && echo "=== pkg/geoip package + maxminddb-golang dependency lines removed ==="
+
+# Per-card GPU TSDB series + API (fix: multi-GPU servers showed the same history
+# curve for every card because metric=gpu stored only the max-card value).
+#   pkg/tsdb/writer.go: ServerMetrics.GPUs ([]float64, per card) + one
+#     nezha_server_gpu_card{server_id,gpu_index=i} row per card via
+#     makeServerGPUCardRow / gpuCardRows, appended in BOTH WriteServerMetrics and
+#     WriteBatchServerMetrics after the 17 base rows; the legacy
+#     nezha_server_gpu = max-card series is kept (single-GPU servers use it).
+#   pkg/tsdb/query.go: QueryServerGPUCard(serverID, gpuIndex, period) on top of a
+#     label-filtered queryServerMetricsFiltered core (extra label gpu_index);
+#     QueryServerMetrics signature/behaviour unchanged (extra=nil); the new
+#     metric is non-cumulative → mean down-sampling like metric=gpu.
+#   cmd/dashboard/controller/server.go: metric=gpu_<N> accepted (^gpu_(\d+)$,
+#     N<=1023), every existing check kept (HideForGuest, period, guests=1d only,
+#     response.Metric echoes the requested name); series chosen by transition
+#     rule: gpu_0 on a server whose State is nil / has <=1 GPU → legacy series,
+#     else per-card. "gpu" itself is untouched (max-card semantics).
+# Whole-file replacements (none of the three files is touched by any other
+# patch); gofmt-clean asserted, no gofmt -w. The two *_test.go files are copied
+# for in-builder verification only — go build ignores them, and there is NO
+# `RUN go test` here (run it inside the builder image; see build/test-local.sh).
+COPY patches/server.go cmd/dashboard/controller/server.go
+COPY patches/writer.go pkg/tsdb/writer.go
+COPY patches/query.go pkg/tsdb/query.go
+RUN grep -q 'QueryServerGPUCard' cmd/dashboard/controller/server.go \
+    && grep -q 'parseGPUCardMetric' cmd/dashboard/controller/server.go \
+    && grep -q 'useLegacyGPUSeries' cmd/dashboard/controller/server.go \
+    && grep -q 'gpu_N (per-card, N starts at 0)' cmd/dashboard/controller/server.go \
+    && grep -q 'QueryServerGPUCard' pkg/tsdb/query.go \
+    && grep -q 'queryServerMetricsFiltered' pkg/tsdb/query.go \
+    && grep -q 'nezha_server_gpu_card' pkg/tsdb/writer.go \
+    && grep -q 'GPUs' pkg/tsdb/writer.go \
+    && grep -q 'makeServerGPUCardRow' pkg/tsdb/writer.go \
+    && [ -z "$(gofmt -l cmd/dashboard/controller/server.go pkg/tsdb/writer.go pkg/tsdb/query.go)" ] \
+    && echo "=== Per-card GPU series (nezha_server_gpu_card) + metric=gpu_<N> API applied ==="
+
+# service/rpc/nezha.go: ReportSystemState additionally passes innerState.GPU
+# (the per-card slice) to the TSDB writer as GPUs. Anchored one-line insertion
+# after "GPU: maxGPU," (exactly 1 match, else FAIL); order-guarded — must run
+# AFTER rpc-remove-geoip.sh, which edits the same file; not idempotent (exit 9);
+# gofmt-clean asserted without gofmt -w. See patches/rpc-gpu-per-card.sh.
+COPY patches/rpc-gpu-per-card.sh /tmp/rpc-gpu-per-card.sh
+RUN chmod +x /tmp/rpc-gpu-per-card.sh \
+    && /tmp/rpc-gpu-per-card.sh service/rpc/nezha.go \
+    && grep -q 'GPUs:' service/rpc/nezha.go \
+    && ! grep -q 'geoipx' service/rpc/nezha.go \
+    && grep -q 'GPU:            maxGPU,' service/rpc/nezha.go \
+    && [ -z "$(gofmt -l service/rpc/nezha.go)" ] \
+    && echo "=== ReportSystemState now writes per-card GPU (GPUs: innerState.GPU) ==="
+
+# Tests for the per-card GPU change — copied into the tree so they can be run
+# inside the builder image (go build ignores _test.go; no RUN go test here).
+COPY patches/tsdb_gpu_card_test.go pkg/tsdb/gpu_card_test.go
+COPY patches/server_gpu_test.go cmd/dashboard/controller/server_gpu_test.go
 
 # Generate Swagger docs. `go install pkg@version` builds the swag CLI as a
 # standalone tool in $GOPATH/bin, so its own deps (github.com/urfave/cli/v2)
