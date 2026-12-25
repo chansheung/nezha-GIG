@@ -5,9 +5,12 @@
 # 给 user-dist 的主 JS bundle 打三处增量补丁（用户选定的方案，2026-12-25）：
 #   1. 网络图表卡 we({now,data,messageHistory,period}) 头部：左侧两列「上传 / 下载
 #      标签 + 彩点 + 实时速度」原样保留，外层容器由 jsx 改为 jsxs、children 变数组，
-#      追加 <div class="trnl" dangerouslySetInnerHTML={{__html: __trLine(data)}} />：
+#      追加 <div class="trnl-w" dangerouslySetInnerHTML={{__html: __trLine(data)}} />：
 #        ↑  10.51 T
 #        ↓   1.7 T
+#      - 两层各司其职：外层 .trnl-w 只做 flex 右推（margin-left:auto），内层
+#        .trnl（__trLine 生成）才是 CSS grid；两层不可同名 —— 曾因同名嵌套导致
+#        外层被当成只有 1 个子项的 3 列网格、宽度塌成 20px、内容溢出卡片；
 #      - CSS grid 三列：图标列 12px（左对齐）、数值列右对齐、单位列左对齐且同宽
 #        —— 两行的箭头对齐、单位对齐；行高 16px × 2 = 32px，与左侧两列等高，
 #        头部总高不变，曲线起点与同排卡片对齐；
@@ -318,7 +321,8 @@ we_body = fn_body(mS, "we (" + FN_WE + ")", mH.start(), m_end.end())
 ne_body = fn_body(mN, "Ne (" + FN_NE + ")", rs - 1, re_end)
 
 # ---- 插入体：独立 const 语句（无 hooks）----------------------------------------
-INS = r'''const __trCSS='.trnl{display:grid;grid-template-columns:12px auto auto;column-gap:4px;align-items:center;margin-left:auto;font-size:11px;line-height:16px;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap;color:hsl(var(--foreground))}'
+INS = r'''const __trCSS='.trnl-w{margin-left:auto;flex:none}'
++'.trnl{display:grid;grid-template-columns:12px auto auto;column-gap:4px;align-items:center;font-size:11px;line-height:16px;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap;color:hsl(var(--foreground))}'
 +'.trnl-i{display:block;width:10px;height:10px;color:hsl(var(--muted-foreground))}'
 +'.trnl-v{text-align:right}'
 +'.trnl-u{text-align:left;min-width:1ch;color:hsl(var(--muted-foreground))}',
@@ -341,7 +345,7 @@ head_new = (J + '.jsxs("div",{className:"flex items-center",children:['
             + J + '.jsxs("section",{className:"flex items-center gap-4",children:['
             + J + '.jsxs("div",{className:"flex flex-col w-20",children:['
             + J + '.jsx("p",{className:"text-xs text-muted-foreground",children:' + mH.group(2) + '("serverDetailChart.upload")}),')
-head_tail = (',%s.jsx("div",{className:"trnl",dangerouslySetInnerHTML:{__html:__trLine(%s)}})]})' % (J, E))
+head_tail = (',%s.jsx("div",{className:"trnl-w",dangerouslySetInnerHTML:{__html:__trLine(%s)}})]})' % (J, E))
 
 # ---- 三处编辑：按原始 span 从后往前应用（行 > 头部 > 签名后插入）------------------
 edits = [(rs - 1, re_end, ''), (mH.start(), m_end.start(), head_new + head_mid[:-2] + head_tail),
@@ -353,7 +357,7 @@ for a, b, txt in edits:
 if len(list(re.finditer(pat_ne, JS))) != 1 or len(list(re.finditer(pat_we, JS))) != 1:
     die("signature anchor lost after edits (unexpected overlap?)")
 
-must_have = ['__trLine', '__trFmt', '__trCSS', 'trnl-style', 'trnl-i', 'trnl-v', 'trnl-u',
+must_have = ['__trLine', '__trFmt', '__trCSS', 'trnl-style', 'trnl-w{margin-left:auto', 'className:"trnl-w"', 'trnl-i', 'trnl-v', 'trnl-u',
              'grid-template-columns:12px auto auto', '累计上传 / 下载流量',
              '("serverDetailChart.upload")', '("serverDetailChart.download")', 'bg-[hsl(var(--chart-4))]',
              '__ldLine', '__tpPanel', '__dkPanel', '__gmU', 'Oa(n,"gpu_"+e,m,p)']
@@ -388,7 +392,7 @@ chmod --reference="$JS" "$TMP" 2>/dev/null || chmod 644 "$TMP"
 mv -f "$TMP" "$JS"
 trap - EXIT
 
-for tok in '__trLine' '__trFmt' 'grid-template-columns:12px auto auto' '__ldLine' '__tpPanel' '__dkPanel' '__gmU' 'Oa(n,"gpu_"+e,m,p)'; do
+for tok in '__trLine' '__trFmt' 'trnl-w{margin-left:auto' 'grid-template-columns:12px auto auto' '__ldLine' '__tpPanel' '__dkPanel' '__gmU' 'Oa(n,"gpu_"+e,m,p)'; do
     if ! grep -qF -- "$tok" "$JS"; then
         echo "ERROR: post-patch token check failed for '$tok' in $JS" >&2
         exit 4

@@ -309,6 +309,9 @@ RUN chmod +x /tmp/user-frontend-load.sh \
 # decimals, unit letters B/K/M/G/T only). CSS grid: 12px icon column (left-aligned
 # lucide arrow SVGs), right-aligned value column, aligned unit column; 2 × 16px
 # rows keep the header height unchanged so the chart stays aligned with its row.
+# The React wrapper (div.trnl-w, margin-left:auto -> pushes right) and the inner
+# grid (.trnl) must use distinct class names: a same-name nesting collapses the
+# wrapper to 20px and pushes the totals past the card border.
 # The standalone "上传 / 下载" chips (and their now-empty row) in the overview are
 # removed. Runs AFTER user-frontend-load.sh and asserts __ldLine / __tpPanel /
 # __dkPanel / __gmU / gpu_"+e are still present. Missing anchor => build FAILS.
@@ -319,6 +322,8 @@ RUN chmod +x /tmp/user-frontend-transfer.sh \
     && if [ -n "$USER_JS" ]; then \
          REQUIRE_NODE_CHECK=1 /tmp/user-frontend-transfer.sh "$USER_JS" \
          && grep -qF '__trLine' "$USER_JS" \
+         && grep -qF 'className:"trnl-w"' "$USER_JS" \
+         && grep -qF '.trnl-w{margin-left:auto' "$USER_JS" \
          && grep -qF 'grid-template-columns:12px auto auto' "$USER_JS" \
          && ! grep -qF '("serverDetail.upload")' "$USER_JS" \
          && ! grep -qF '("serverDetail.download")' "$USER_JS" \
