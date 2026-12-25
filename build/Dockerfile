@@ -34,6 +34,9 @@
 #   - user-frontend-transfer.sh: 详情页「网络」卡头部右侧加两行累计上传 / 下载
 #     （图标列 / 右对齐数值列 / 对齐单位列，单位只取 B/K/M/G/T 首字母，1024
 #     进制），并删掉概览区「上传 / 下载」两个小卡片（该行随之不再渲染）
+#   - user-frontend-trim-cards.sh: 详情页图表区删掉「磁盘」「TCP/UDP」两张卡，
+#     顺序改为 CPU → 内存/交换 → 网络 → 显卡（每块一张）→ 进程；概览区「磁盘」
+#     小卡片补成「已用 / 总量 · 百分比」（分盘下拉不变）
 # =============================================================================
 
 ARG GOLANG_IMAGE=golang:1.26-bookworm
@@ -337,6 +340,36 @@ RUN chmod +x /tmp/user-frontend-transfer.sh \
          && echo "=== User frontend Network-card transfer totals patch applied to $USER_JS ==="; \
        else \
          echo "FATAL: user-dist main JS (index*.js) not found — Network-card transfer totals patch is mandatory" >&2; \
+         exit 1; \
+       fi
+
+# Patch user frontend: the server-detail chart grid drops the "磁盘" (disk) and
+# "TCP/UDP" cards and is reordered to CPU → MEM/Swap → Network → GPU cards →
+# Process. The overview "磁盘" chip now reads "used / total · percent" (the
+# per-disk dropdown from user-frontend-disk.sh is untouched); servers without a
+# state fall back to the total only. Runs AFTER user-frontend-transfer.sh and
+# asserts the earlier patch tokens are still present. Missing anchor => build
+# FAILS. REQUIRE_NODE_CHECK=1: node --check of the patched bundle must run.
+COPY patches/user-frontend-trim-cards.sh /tmp/user-frontend-trim-cards.sh
+RUN chmod +x /tmp/user-frontend-trim-cards.sh \
+    && USER_JS="$(ls cmd/dashboard/user-dist/assets/index*.js 2>/dev/null | grep -v '\.css$' | head -1)" \
+    && if [ -n "$USER_JS" ]; then \
+         REQUIRE_NODE_CHECK=1 /tmp/user-frontend-trim-cards.sh "$USER_JS" \
+         && grep -qF '__dkChipLine' "$USER_JS" \
+         && grep -qF 'state.disk_used' "$USER_JS" \
+         && ! grep -qF 'jsx(ye,{' "$USER_JS" \
+         && ! grep -qF 'jsx(ve,{' "$USER_JS" \
+         && grep -qF 'gap-3 server-charts",children:[a.jsx(he,{now:g.now,data:p,messageHistory:_,period:s}),a.jsx(ke,{now:g.now,data:p,messageHistory:_,period:s}),a.jsx(we,{' "$USER_JS" \
+         && grep -qF '__trLine' "$USER_JS" \
+         && grep -qF 'className:"trnl-w"' "$USER_JS" \
+         && grep -qF '__ldLine' "$USER_JS" \
+         && grep -qF '__dkPanel' "$USER_JS" \
+         && grep -qF '__tpPanel' "$USER_JS" \
+         && grep -qF '__gmU' "$USER_JS" \
+         && grep -qF 'Oa(n,"gpu_"+e,m,p)' "$USER_JS" \
+         && echo "=== User frontend chart-grid trim/reorder + disk chip patch applied to $USER_JS ==="; \
+       else \
+         echo "FATAL: user-dist main JS (index*.js) not found — chart-grid trim/reorder patch is mandatory" >&2; \
          exit 1; \
        fi
 

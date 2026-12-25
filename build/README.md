@@ -65,8 +65,9 @@ cd build
 4. `user-frontend-gpu-history.sh` — 显卡历史按卡查询（`gpu_<N>`）
 5. `user-frontend-load.sh` — 详情页 CPU 卡头部第二行「Load 1/5/15 · 占比」+ 删概览区 Load 小卡片（`__ldLine`）
 6. `user-frontend-transfer.sh` — 详情页网络卡头部右侧两行累计上传 / 下载（箭头列 / 数值列 / 单位列对齐）+ 删概览区上传 / 下载小卡片（`__trLine`）
+7. `user-frontend-trim-cards.sh` — 详情页图表区删「磁盘」「TCP/UDP」卡，顺序改为 CPU → 内存 → 网络 → 显卡 → 进程；概览区「磁盘」小卡片补成「已用 / 总量 · 百分比」（`__dkChipLine`）
 
-`user-frontend-load.sh` / `user-frontend-transfer.sh` 也可单独对已部署的 `user-dist/assets/index.*.js` 热补（先备份，强刷页面生效）：
+`user-frontend-load.sh` / `user-frontend-transfer.sh` / `user-frontend-trim-cards.sh` 也可单独对已部署的 `user-dist/assets/index.*.js` 热补（先备份，强刷页面生效；必须按链路顺序逐个打）：
 `REQUIRE_NODE_CHECK=1 patches/user-frontend-load.sh /opt/nezha/dashboard/user-dist/assets/index.<hash>.js`
 
 ## 部署
