@@ -27,6 +27,10 @@
 #     metric=gpu_<N>；rpc-gpu-per-card.sh + patches/{writer,query,server}.go 新增
 #     per-card 序列 nezha_server_gpu_card{server_id,gpu_index} 与接口 gpu_<N>
 #     （旧 metric=gpu 最高卡语义不变，单卡机器的 gpu_0 过渡回旧序列）
+#   - user-frontend-load.sh: 详情页 CPU 图表卡头部加第二行「Load 1/5/15 · 占比」
+#     （每个数按「该窗口负载 ÷ 逻辑线程数」分档变色 <50/75/100%，线程数从
+#     host.cpu 字串「<型号> N Physical|Virtual Core」解析，解析不到则不着色、
+#     不显示占比），并删掉概览区独立的「Load」小卡片
 # =============================================================================
 
 ARG GOLANG_IMAGE=golang:1.26-bookworm
@@ -264,6 +268,35 @@ RUN chmod +x /tmp/user-frontend-gpu-history.sh \
          && echo "=== User frontend GPU history per-card patch applied to $USER_JS ==="; \
        else \
          echo "FATAL: user-dist main JS (index*.js) not found — GPU history per-card patch is mandatory" >&2; \
+         exit 1; \
+       fi
+
+# Patch user frontend: server-detail CPU chart card header gets a second line
+# "Load 1.82 / 1.78 / 1.80 · 91%" (load_1/5/15, percentage = load_1 ÷ logical
+# threads); each number is colored by its own load ÷ threads ratio (<50% green /
+# <75% yellow / <100% orange / >=100% red — same palette as the temperature
+# panel, .dark variants); the thread count is parsed from the agent's host.cpu
+# strings ("<model> N Physical Core" / "<model> N Virtual Core", see agent
+# pkg/monitor/cpu/cpu.go) and when nothing parses the percentage is omitted and
+# the numbers stay uncolored. The standalone "Load" chip in the overview is
+# removed (the row keeps upload / download). Runs AFTER user-frontend-gpu-history.sh
+# and asserts __tpPanel / __dkPanel / __gmU / gpu_"+e are still present. Missing
+# anchor => build FAILS (no silent skip). See patches/user-frontend-load.sh.
+# REQUIRE_NODE_CHECK=1: node --check of the patched bundle must actually run.
+COPY patches/user-frontend-load.sh /tmp/user-frontend-load.sh
+RUN chmod +x /tmp/user-frontend-load.sh \
+    && USER_JS="$(ls cmd/dashboard/user-dist/assets/index*.js 2>/dev/null | grep -v '\.css$' | head -1)" \
+    && if [ -n "$USER_JS" ]; then \
+         REQUIRE_NODE_CHECK=1 /tmp/user-frontend-load.sh "$USER_JS" \
+         && grep -qF '__ldLine' "$USER_JS" \
+         && ! grep -qF 'children:"Load"' "$USER_JS" \
+         && grep -qF '__tpPanel' "$USER_JS" \
+         && grep -qF '__dkPanel' "$USER_JS" \
+         && grep -qF '__gmU' "$USER_JS" \
+         && grep -qF 'Oa(n,"gpu_"+e,m,p)' "$USER_JS" \
+         && echo "=== User frontend CPU-card load line patch applied to $USER_JS ==="; \
+       else \
+         echo "FATAL: user-dist main JS (index*.js) not found — CPU-card load line patch is mandatory" >&2; \
          exit 1; \
        fi
 

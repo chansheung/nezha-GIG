@@ -55,6 +55,19 @@ cd build
 > [nezhahq/user-frontend](https://github.com/nezhahq/user-frontend) 的 `public/` 目录 (Apache 2.0)。
 > `favicon.ico` 由 `apple-touch-icon.png` 派生生成（上游未提供）。
 
+## 用户前端补丁链（Dockerfile 内按序执行）
+
+`patches/user-frontend-*.sh` 依次对 `user-dist/assets/index*.js` 做锚点补丁，每个脚本都要求锚点恰好匹配 1 次、幂等、`node --check`，并断言前序补丁标记仍在；任一锚点漂移即构建失败：
+
+1. `user-frontend-vram.sh` — GPU 显存（`__gmU`）
+2. `user-frontend-disk.sh` — 磁盘二级菜单（`__dkPanel`）
+3. `user-frontend-temperature.sh` — 温度按设备分卡（`__tpPanel`）
+4. `user-frontend-gpu-history.sh` — 显卡历史按卡查询（`gpu_<N>`）
+5. `user-frontend-load.sh` — 详情页 CPU 卡头部第二行「Load 1/5/15 · 占比」+ 删概览区 Load 小卡片（`__ldLine`）
+
+`user-frontend-load.sh` 也可单独对已部署的 `user-dist/assets/index.*.js` 热补（先备份，强刷页面生效）：
+`REQUIRE_NODE_CHECK=1 patches/user-frontend-load.sh /opt/nezha/dashboard/user-dist/assets/index.<hash>.js`
+
 ## 部署
 
 ```bash
