@@ -37,6 +37,9 @@
 #   - user-frontend-trim-cards.sh: 详情页图表区删掉「磁盘」「TCP/UDP」两张卡，
 #     顺序改为 CPU → 内存/交换 → 网络 → 显卡（每块一张）→ 进程；概览区「磁盘」
 #     小卡片补成「已用 / 总量 · 百分比」（分盘下拉不变）
+#   - user-frontend-units.sh: 字节单位统一为短字母 B/K/M/G/T（改唯一的格式化函数
+#     H()），速度单位统一带 B（KB/s、MB/s、GB/s；首页顶部统计 B/s），网络图悬停
+#     提示的 MB/s 原样保留
 # =============================================================================
 
 ARG GOLANG_IMAGE=golang:1.26-bookworm
@@ -370,6 +373,39 @@ RUN chmod +x /tmp/user-frontend-trim-cards.sh \
          && echo "=== User frontend chart-grid trim/reorder + disk chip patch applied to $USER_JS ==="; \
        else \
          echo "FATAL: user-dist main JS (index*.js) not found — chart-grid trim/reorder patch is mandatory" >&2; \
+         exit 1; \
+       fi
+
+# Patch user frontend: byte sizes use short unit letters (B/K/M/G/T/P/E/Z/Y) by
+# rewriting the single byte formatter H(); speeds are written with a B
+# (KB/s · MB/s · GB/s in the card headers, home cards and Y axis; the home
+# summary "B/s"), while the network tooltip's " MB/s" is kept as is. Runs AFTER
+# user-frontend-trim-cards.sh. Missing anchor => build FAILS.
+# REQUIRE_NODE_CHECK=1: node --check of the patched bundle must actually run.
+COPY patches/user-frontend-units.sh /tmp/user-frontend-units.sh
+RUN chmod +x /tmp/user-frontend-units.sh \
+    && USER_JS="$(ls cmd/dashboard/user-dist/assets/index*.js 2>/dev/null | grep -v '\.css$' | head -1)" \
+    && if [ -n "$USER_JS" ]; then \
+         REQUIRE_NODE_CHECK=1 /tmp/user-frontend-units.sh "$USER_JS" \
+         && grep -qF 'return"0 B";const ' "$USER_JS" \
+         && grep -qF '["B","K","M","G","T","P","E","Z","Y"]' "$USER_JS" \
+         && grep -qF 'KB/s`' "$USER_JS" \
+         && grep -qF 'MB/s`' "$USER_JS" \
+         && grep -qF 'GB/s`' "$USER_JS" \
+         && grep -qF '"B/s"]' "$USER_JS" \
+         && grep -qF '" MB/s"' "$USER_JS" \
+         && ! grep -qE '"(KiB|MiB|GiB|TiB|PiB|EiB|Bytes)"' "$USER_JS" \
+         && ! grep -qE '`\$\{[^}]+\}[KMG]/s`' "$USER_JS" \
+         && grep -qF '__dkChipLine' "$USER_JS" \
+         && grep -qF 'className:"trnl-w"' "$USER_JS" \
+         && grep -qF '__ldLine' "$USER_JS" \
+         && grep -qF '__dkPanel' "$USER_JS" \
+         && grep -qF '__tpPanel' "$USER_JS" \
+         && grep -qF '__gmU' "$USER_JS" \
+         && grep -qF 'Oa(n,"gpu_"+e,m,p)' "$USER_JS" \
+         && echo "=== User frontend short-units patch applied to $USER_JS ==="; \
+       else \
+         echo "FATAL: user-dist main JS (index*.js) not found — short-units patch is mandatory" >&2; \
          exit 1; \
        fi
 
