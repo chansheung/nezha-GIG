@@ -31,6 +31,9 @@
 #     （每个数按「该窗口负载 ÷ 逻辑线程数」分档变色 <50/75/100%，线程数从
 #     host.cpu 字串「<型号> N Physical|Virtual Core」解析，解析不到则不着色、
 #     不显示占比），并删掉概览区独立的「Load」小卡片
+#   - user-frontend-transfer.sh: 详情页「网络」卡头部右侧加两行累计上传 / 下载
+#     （图标列 / 右对齐数值列 / 对齐单位列，单位只取 B/K/M/G/T 首字母，1024
+#     进制），并删掉概览区「上传 / 下载」两个小卡片（该行随之不再渲染）
 # =============================================================================
 
 ARG GOLANG_IMAGE=golang:1.26-bookworm
@@ -297,6 +300,38 @@ RUN chmod +x /tmp/user-frontend-load.sh \
          && echo "=== User frontend CPU-card load line patch applied to $USER_JS ==="; \
        else \
          echo "FATAL: user-dist main JS (index*.js) not found — CPU-card load line patch is mandatory" >&2; \
+         exit 1; \
+       fi
+
+# Patch user frontend: the server-detail Network chart card header keeps its two
+# "上传 / 下载 speed" columns and gains a right-aligned two-line totals block
+# "↑ 10.51 T / ↓ 1.7 T" (net_out_transfer / net_in_transfer; 1024-based, max two
+# decimals, unit letters B/K/M/G/T only). CSS grid: 12px icon column (left-aligned
+# lucide arrow SVGs), right-aligned value column, aligned unit column; 2 × 16px
+# rows keep the header height unchanged so the chart stays aligned with its row.
+# The standalone "上传 / 下载" chips (and their now-empty row) in the overview are
+# removed. Runs AFTER user-frontend-load.sh and asserts __ldLine / __tpPanel /
+# __dkPanel / __gmU / gpu_"+e are still present. Missing anchor => build FAILS.
+# REQUIRE_NODE_CHECK=1: node --check of the patched bundle must actually run.
+COPY patches/user-frontend-transfer.sh /tmp/user-frontend-transfer.sh
+RUN chmod +x /tmp/user-frontend-transfer.sh \
+    && USER_JS="$(ls cmd/dashboard/user-dist/assets/index*.js 2>/dev/null | grep -v '\.css$' | head -1)" \
+    && if [ -n "$USER_JS" ]; then \
+         REQUIRE_NODE_CHECK=1 /tmp/user-frontend-transfer.sh "$USER_JS" \
+         && grep -qF '__trLine' "$USER_JS" \
+         && grep -qF 'grid-template-columns:12px auto auto' "$USER_JS" \
+         && ! grep -qF '("serverDetail.upload")' "$USER_JS" \
+         && ! grep -qF '("serverDetail.download")' "$USER_JS" \
+         && grep -qF '("serverDetailChart.upload")' "$USER_JS" \
+         && grep -qF '("serverDetailChart.download")' "$USER_JS" \
+         && grep -qF '__ldLine' "$USER_JS" \
+         && grep -qF '__tpPanel' "$USER_JS" \
+         && grep -qF '__dkPanel' "$USER_JS" \
+         && grep -qF '__gmU' "$USER_JS" \
+         && grep -qF 'Oa(n,"gpu_"+e,m,p)' "$USER_JS" \
+         && echo "=== User frontend Network-card transfer totals patch applied to $USER_JS ==="; \
+       else \
+         echo "FATAL: user-dist main JS (index*.js) not found — Network-card transfer totals patch is mandatory" >&2; \
          exit 1; \
        fi
 

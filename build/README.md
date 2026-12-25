@@ -64,8 +64,9 @@ cd build
 3. `user-frontend-temperature.sh` — 温度按设备分卡（`__tpPanel`）
 4. `user-frontend-gpu-history.sh` — 显卡历史按卡查询（`gpu_<N>`）
 5. `user-frontend-load.sh` — 详情页 CPU 卡头部第二行「Load 1/5/15 · 占比」+ 删概览区 Load 小卡片（`__ldLine`）
+6. `user-frontend-transfer.sh` — 详情页网络卡头部右侧两行累计上传 / 下载（箭头列 / 数值列 / 单位列对齐）+ 删概览区上传 / 下载小卡片（`__trLine`）
 
-`user-frontend-load.sh` 也可单独对已部署的 `user-dist/assets/index.*.js` 热补（先备份，强刷页面生效）：
+`user-frontend-load.sh` / `user-frontend-transfer.sh` 也可单独对已部署的 `user-dist/assets/index.*.js` 热补（先备份，强刷页面生效）：
 `REQUIRE_NODE_CHECK=1 patches/user-frontend-load.sh /opt/nezha/dashboard/user-dist/assets/index.<hash>.js`
 
 ## 部署
